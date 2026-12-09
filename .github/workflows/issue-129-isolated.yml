@@ -15,7 +15,7 @@ jobs:
     env:
       AUDITED_BASE: 43d56fa4166b2149971af95cc5ad6456e48fa52a
       PYTHON_IMAGE: docker.io/library/python@sha256:1e779b7cd34cfa31225685e16e8a09af62eebdc4901ad95e9858c4764338b596
-      WHEEL_LOCK_SHA256: cbd4960c4d60b981ee8941b195aaa82eb05bc51df5e2e14eb38fe0f4532e43f4
+      WHEEL_LOCK_SHA256: 9101a25b0aa561d68d2b7ad91cef04f17839a9cfa24fdc0b6cfe5a117f50b741
 
     steps:
       - name: Verify the candidate and stage audited source
@@ -30,11 +30,12 @@ jobs:
           export GIT_TERMINAL_PROMPT=0
           git -C "$stage/git" init --quiet
           git -C "$stage/git" -c credential.helper= fetch --quiet --no-tags \
-            --depth=2 https://github.com/parrvchhibber54-source/archetype-py.git \
+            --depth=3 https://github.com/parrvchhibber54-source/archetype-py.git \
             "$GITHUB_SHA"
 
           test "$(git -C "$stage/git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "$AUDITED_BASE"
+          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "4cb84bbbfaa63a835329d4e58c213c5b49f21108"
+          test "$(git -C "$stage/git" show -s --format=%P "4cb84bbbfaa63a835329d4e58c213c5b49f21108")" = "$AUDITED_BASE"
 
           expected="$(printf '%s\n' \
             .github/issue-129-wheels.txt \
