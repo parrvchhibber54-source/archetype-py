@@ -1,0 +1,198 @@
+name: Issue 129 isolated runtime verification
+
+on:
+  push:
+    branches:
+      - verify/129-isolated
+
+permissions: {}
+
+jobs:
+  verify:
+    if: ${{ github.repository == 'parrvchhibber54-source/archetype-py' && github.event.deleted == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      AUDITED_BASE: 43d56fa4166b2149971af95cc5ad6456e48fa52a
+      PYTHON_IMAGE: docker.io/library/python@sha256:1e779b7cd34cfa31225685e16e8a09af62eebdc4901ad95e9858c4764338b596
+      WHEEL_LOCK_SHA256: cbd4960c4d60b981ee8941b195aaa82eb05bc51df5e2e14eb38fe0f4532e43f4
+
+    steps:
+      - name: Verify the candidate and stage audited source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WHEEL_LOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+
+          stage="$RUNNER_TEMP/issue-129"
+          mkdir -p "$stage"/{git,inputs,source,wheels}
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          export GIT_TERMINAL_PROMPT=0
+          git -C "$stage/git" init --quiet
+          git -C "$stage/git" -c credential.helper= fetch --quiet --no-tags \
+            --depth=2 https://github.com/parrvchhibber54-source/archetype-py.git \
+            "$GITHUB_SHA"
+
+          test "$(git -C "$stage/git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "$AUDITED_BASE"
+
+          expected="$(printf '%s\n' \
+            .github/issue-129-wheels.txt \
+            .github/workflows/issue-129-isolated.yml \
+            archetype/analysis/cache.py \
+            tests/test_graph.py)"
+          actual="$(git -C "$stage/git" diff --name-only --no-renames \
+            "$AUDITED_BASE" "$GITHUB_SHA" | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+
+          git -C "$stage/git" archive "$AUDITED_BASE" | tar -xf - -C "$stage/source"
+          for path in archetype/analysis/cache.py tests/test_graph.py; do
+            git -C "$stage/git" show "$GITHUB_SHA:$path" > "$stage/source/$path"
+          done
+
+          (
+            cd "$stage/source"
+            sha256sum --check --strict <<'SHA256'
+          71711f39f09e74b75fbbf22b9079be49b4f51dec7ab086bd528ed077c1f69581  archetype/analysis/cache.py
+          bd42aa004b156c666bec1426076ee2b401b60c86c2fc27d83355111088d7821b  tests/test_graph.py
+          SHA256
+          )
+
+          existing_cache="$(find "$stage/source" \
+            \( -name .archetype_cache -o -name '*.pkl' -o -name '*.pickle' \) \
+            -print -quit)"
+          test -z "$existing_cache"
+
+          lock="$stage/inputs/wheels.txt"
+          git -C "$stage/git" show "$GITHUB_SHA:.github/issue-129-wheels.txt" > "$lock"
+          printf '%s  %s\n' "$WHEEL_LOCK_SHA256" "$lock" | sha256sum --check --strict
+          test -s "$lock"
+          pattern='^[A-Za-z0-9_.-]+==[A-Za-z0-9_.!+-]+ --hash=sha256:[0-9a-f]{64} # https://files[.]pythonhosted[.]org/packages/[a-f0-9]+/[a-f0-9]+/[a-f0-9]+/[A-Za-z0-9_.+-]+[.]whl$'
+          if grep -Eqv "$pattern" "$lock"; then
+            echo "Invalid wheel lock syntax."
+            exit 1
+          fi
+          # The offline container runs under an unrelated non-root UID.
+          chmod -R a+rX "$stage/source" "$stage/inputs"
+
+      - name: Download and verify official wheel files without running Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/issue-129"
+          docker pull --platform linux/amd64 "$PYTHON_IMAGE"
+
+          while read -r requirement hash_field separator url; do
+            filename="${url##*/}"
+            target="$stage/wheels/$filename"
+            test ! -e "$target"
+            curl -q --proto '=https' --fail --silent --show-error \
+              --retry 2 --max-time 120 --output "$target" "$url"
+            printf '%s  %s\n' "${hash_field#--hash=sha256:}" "$target" \
+              | sha256sum --check --strict
+          done < "$stage/inputs/wheels.txt"
+          chmod -R a+rX "$stage/wheels"
+
+      - name: Run focused, synthetic, and full tests offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/issue-129"
+          # Treat all container output as log text.
+          stop_token="$(cat /proc/sys/kernel/random/uuid)"
+          printf '::stop-commands::%s\n' "$stop_token"
+          trap 'printf "::%s::\n" "$stop_token"' EXIT
+
+          docker run --rm --pull=never --platform linux/amd64 \
+            --network none --user 65532:65532 \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,exec,nosuid,nodev \
+            --mount "type=bind,src=$stage/source,dst=/source,readonly" \
+            --mount "type=bind,src=$stage/inputs,dst=/inputs,readonly" \
+            --mount "type=bind,src=$stage/wheels,dst=/wheels,readonly" \
+            --env HOME=/tmp/home --env PIP_CONFIG_FILE=/dev/null \
+            --entrypoint /bin/bash -i "$PYTHON_IMAGE" -se <<'OFFLINE'
+          set -euo pipefail
+          mkdir -p "$HOME" /tmp/project
+          chmod 700 "$HOME"
+          cp -R /source/. /tmp/project/
+          chmod -R u+rwX /tmp/project
+          cd /tmp/project
+
+          python -m venv --copies --without-pip /tmp/venv
+          py=/tmp/venv/bin/python
+          "$py" --version
+          # Use the verified pip wheel directly instead of the image's bundled pip.
+          PYTHONPATH=/wheels/pip-26.3-py3-none-any.whl \
+            "$py" -m pip --isolated --disable-pip-version-check --no-cache-dir install \
+            --no-index --find-links=/wheels --only-binary=:all: --require-hashes \
+            --requirement /inputs/wheels.txt
+          "$py" -m pip --isolated --disable-pip-version-check --no-cache-dir install \
+            --no-index --no-build-isolation --no-deps -e .
+          "$py" -m pip --isolated --disable-pip-version-check check
+
+          run_check() {
+            local label="$1" status=0
+            shift
+            "$@" || status=$?
+            printf '%s exit code %s\n' "$label" "$status"
+            return "$status"
+          }
+
+          run_check focused "$py" -m pytest tests/test_graph.py
+
+          cat > test_issue_129_synthetic.py <<'PY'
+          import networkx as nx
+          import pytest
+
+          import archetype.analysis.cache as cache
+          import archetype.project as project
+          from archetype.dsl.query import load_project
+
+
+          @pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "older-version"])
+          def test_rebuild_then_reuse(tmp_path, monkeypatch, legacy):
+              package = tmp_path / "app"
+              package.mkdir()
+              (package / "__init__.py").write_text("", encoding="utf-8")
+              (package / "api.py").write_text("from app import services\n", encoding="utf-8")
+              (package / "services.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+              original = project.build_import_graph
+              builds = []
+
+              def count_build(*args, **kwargs):
+                  builds.append(1)
+                  return original(*args, **kwargs)
+
+              monkeypatch.setattr(project, "build_import_graph", count_build)
+              monkeypatch.setattr(cache, "_analyzer_version", lambda: "1.2.3")
+              signatures = cache.compute_file_signatures(tmp_path)
+              if legacy:
+                  del signatures["__archetype_version__"]
+
+              stale = nx.DiGraph()
+              stale.add_node("synthetic-stale-node")
+              cache.save_cached_graph(tmp_path, stale, signatures)
+              _, stored = cache.load_cached_graph(tmp_path)
+              assert stored == signatures
+
+              monkeypatch.setattr(cache, "_analyzer_version", lambda: "1.2.4")
+              rebuilt = load_project(tmp_path)
+              assert len(builds) == 1
+              assert "synthetic-stale-node" not in rebuilt.graph
+              _, stored = cache.load_cached_graph(tmp_path)
+              assert stored == cache.compute_file_signatures(tmp_path)
+              assert stored["__archetype_version__"] == "1.2.4"
+              assert stored["__archetype_graph_format__"] == 2
+
+              reused = load_project(tmp_path)
+              assert len(builds) == 1
+              assert set(reused.graph) == set(rebuilt.graph)
+              assert set(reused.graph.edges) == set(rebuilt.graph.edges)
+          PY
+
+          run_check synthetic "$py" -m pytest test_issue_129_synthetic.py
+          rm test_issue_129_synthetic.py
+          run_check full "$py" -m pytest
+          OFFLINE
