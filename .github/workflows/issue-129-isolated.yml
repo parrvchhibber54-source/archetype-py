@@ -30,11 +30,12 @@ jobs:
           export GIT_TERMINAL_PROMPT=0
           git -C "$stage/git" init --quiet
           git -C "$stage/git" -c credential.helper= fetch --quiet --no-tags \
-            --depth=2 https://github.com/parrvchhibber54-source/archetype-py.git \
+            --depth=5 https://github.com/parrvchhibber54-source/archetype-py.git \
             "$GITHUB_SHA"
 
           test "$(git -C "$stage/git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "560bf55ef851dc5cdb9adc86986eef439a1ea3de"
+          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "1b265c727cc27eb86c1eb131edf90de2abcfe29d"
+          test "$(git -C "$stage/git" diff --name-only 560bf55ef851dc5cdb9adc86986eef439a1ea3de "$GITHUB_SHA")" = ".github/workflows/issue-129-isolated.yml"
 
           expected="$(printf '%s\n' \
             .github/issue-129-wheels.txt \
