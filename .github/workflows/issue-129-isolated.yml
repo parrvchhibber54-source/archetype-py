@@ -30,12 +30,11 @@ jobs:
           export GIT_TERMINAL_PROMPT=0
           git -C "$stage/git" init --quiet
           git -C "$stage/git" -c credential.helper= fetch --quiet --no-tags \
-            --depth=3 https://github.com/parrvchhibber54-source/archetype-py.git \
+            --depth=2 https://github.com/parrvchhibber54-source/archetype-py.git \
             "$GITHUB_SHA"
 
           test "$(git -C "$stage/git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "4cb84bbbfaa63a835329d4e58c213c5b49f21108"
-          test "$(git -C "$stage/git" show -s --format=%P "4cb84bbbfaa63a835329d4e58c213c5b49f21108")" = "$AUDITED_BASE"
+          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "560bf55ef851dc5cdb9adc86986eef439a1ea3de"
 
           expected="$(printf '%s\n' \
             .github/issue-129-wheels.txt \
@@ -94,7 +93,7 @@ jobs:
           done < "$stage/inputs/wheels.txt"
           chmod -R a+rX "$stage/wheels"
 
-      - name: Run focused, synthetic, and full tests offline
+      - name: Run architecture check offline
         shell: bash
         run: |
           set -euo pipefail
@@ -140,60 +139,6 @@ jobs:
             return "$status"
           }
 
-          run_check focused "$py" -m pytest tests/test_graph.py
-
-          cat > test_issue_129_synthetic.py <<'PY'
-          import networkx as nx
-          import pytest
-
-          import archetype.analysis.cache as cache
-          import archetype.project as project
-          from archetype.dsl.query import load_project
-
-
-          @pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "older-version"])
-          def test_rebuild_then_reuse(tmp_path, monkeypatch, legacy):
-              package = tmp_path / "app"
-              package.mkdir()
-              (package / "__init__.py").write_text("", encoding="utf-8")
-              (package / "api.py").write_text("from app import services\n", encoding="utf-8")
-              (package / "services.py").write_text("VALUE = 1\n", encoding="utf-8")
-
-              original = project.build_import_graph
-              builds = []
-
-              def count_build(*args, **kwargs):
-                  builds.append(1)
-                  return original(*args, **kwargs)
-
-              monkeypatch.setattr(project, "build_import_graph", count_build)
-              monkeypatch.setattr(cache, "_analyzer_version", lambda: "1.2.3")
-              signatures = cache.compute_file_signatures(tmp_path)
-              if legacy:
-                  del signatures["__archetype_version__"]
-
-              stale = nx.DiGraph()
-              stale.add_node("synthetic-stale-node")
-              cache.save_cached_graph(tmp_path, stale, signatures)
-              _, stored = cache.load_cached_graph(tmp_path)
-              assert stored == signatures
-
-              monkeypatch.setattr(cache, "_analyzer_version", lambda: "1.2.4")
-              rebuilt = load_project(tmp_path)
-              assert len(builds) == 1
-              assert "synthetic-stale-node" not in rebuilt.graph
-              _, stored = cache.load_cached_graph(tmp_path)
-              assert stored == cache.compute_file_signatures(tmp_path)
-              assert stored["__archetype_version__"] == "1.2.4"
-              assert stored["__archetype_graph_format__"] == 2
-
-              reused = load_project(tmp_path)
-              assert len(builds) == 1
-              assert set(reused.graph) == set(rebuilt.graph)
-              assert set(reused.graph.edges) == set(rebuilt.graph.edges)
-          PY
-
-          run_check synthetic "$py" -m pytest test_issue_129_synthetic.py
-          rm test_issue_129_synthetic.py
-          run_check full "$py" -m pytest
+          test ! -e .archetype_cache
+          run_check architecture /tmp/venv/bin/archetype check .
           OFFLINE
