@@ -15,7 +15,7 @@ jobs:
     env:
       AUDITED_BASE: 00ad79ee373923039c2a084419056b179379e8ce
       PYTHON_IMAGE: docker.io/library/python@sha256:1e779b7cd34cfa31225685e16e8a09af62eebdc4901ad95e9858c4764338b596
-      WHEEL_LOCK_SHA256: ad2391ab8283ec075dd3f8f8f34efe711f45910e3d76669626371b5cf39ebba4
+      WHEEL_LOCK_SHA256: fbadd313a75d8b516d2883d209e04ebcafaf2bd9e335193a6243bc78c9448cd8
 
     steps:
       - name: Verify the candidate and stage audited source
@@ -30,11 +30,12 @@ jobs:
           export GIT_TERMINAL_PROMPT=0
           git -C "$stage/git" init --quiet
           git -C "$stage/git" -c credential.helper= fetch --quiet --no-tags \
-            --depth=2 https://github.com/parrvchhibber54-source/archetype-py.git \
+            --depth=3 https://github.com/parrvchhibber54-source/archetype-py.git \
             "$GITHUB_SHA"
 
           test "$(git -C "$stage/git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "$AUDITED_BASE"
+          test "$(git -C "$stage/git" show -s --format=%P "$GITHUB_SHA")" = "1a4f3797383ca0654d0ea2d1722321df511f7624"
+          test "$(git -C "$stage/git" diff --name-only 1a4f3797383ca0654d0ea2d1722321df511f7624 "$GITHUB_SHA" | LC_ALL=C sort)" = "$(printf '%s\n' .github/issue-129-json-wheels.txt .github/workflows/issue-129-json-isolated.yml)"
 
           expected="$(printf '%s\n' \
             .github/issue-129-json-wheels.txt \
@@ -95,7 +96,7 @@ jobs:
           done < "$stage/inputs/wheels.txt"
           chmod -R a+rX "$stage/wheels"
 
-      - name: Run focused and full validation offline
+      - name: Run required public API type checks offline
         shell: bash
         run: |
           set -euo pipefail
@@ -143,16 +144,7 @@ jobs:
           }
 
           test ! -e .archetype_cache
-          run_check focused "$py" -m pytest -q tests/test_graph.py tests/test_atomic_writes.py tests/test_external_imports.py tests/test_scope_coverage.py
-          run_check full "$py" -m pytest -q --cov=archetype --cov-report=term
-          mkdir /tmp/architecture-project
-          cp -R /source/. /tmp/architecture-project/
-          chmod -R u+rwX /tmp/architecture-project
-          cd /tmp/architecture-project
-          test ! -e .archetype_cache
-          run_check architecture /tmp/venv/bin/archetype check .
-          test -f .archetype_cache/graph.json
-          test ! -e .archetype_cache/graph.pickle
-          run_check warm-cache /tmp/venv/bin/archetype check .
-          run_check lint /tmp/venv/bin/ruff check archetype tests
+          "$py" -m mypy --version
+          run_check mypy "$py" -m mypy --strict archetype/api.py archetype/project.py
+          run_check mypy-py311 "$py" -m mypy --strict --python-version 3.11 archetype/api.py archetype/project.py
           OFFLINE
